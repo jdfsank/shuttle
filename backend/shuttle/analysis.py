@@ -650,11 +650,6 @@ def graph(root: Path) -> dict[str, Any]:
                             if isinstance(item.func.value, ast.Name)
                             else ""
                         )
-                        router_prefixes_for_name = django_router_prefixes.get(
-                            path, {}
-                        ).get(router_name, [""])
-                        if not router_prefixes_for_name:
-                            router_prefixes_for_name = [""]
                         router_mounts = django_router_mount_lines.get(path, {}).get(
                             router_name, [("", item.lineno)]
                         ) or [("", item.lineno)]

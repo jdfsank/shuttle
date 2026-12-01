@@ -89,6 +89,8 @@ class AnalysisGraphTests(unittest.TestCase):
         self.assertEqual(
             (handler_node["path"], handler_node["line"]), ("backend/app/api.py", 7)
         )
+        fastapi_source = (FIXTURE / handler_node["path"]).read_text().splitlines()
+        self.assertIn("def get_user(", fastapi_source[handler_node["line"] - 1])
 
         drf_route = next(
             edge
@@ -104,6 +106,18 @@ class AnalysisGraphTests(unittest.TestCase):
         )
         self.assertEqual(drf_handler["path"], "backend/django_app/views.py")
         self.assertGreater(drf_handler["line"], 0)
+        drf_source = (FIXTURE / drf_handler["path"]).read_text().splitlines()
+        self.assertIn("def list(", drf_source[drf_handler["line"] - 1])
+        drf_detail = next(
+            edge
+            for edge in edges
+            if edge["source"] == "route:/api/v2/users/{}/"
+            and edge["kind"] == "handles_GET"
+        )
+        self.assertEqual(
+            drf_detail["target"],
+            "handler:backend/django_app/views.py:UserViewSet.retrieve",
+        )
         self.assertTrue(
             any(edge["target"] == "route:/api/health/{}/" for edge in edges)
         )
