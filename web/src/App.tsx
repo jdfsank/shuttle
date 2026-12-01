@@ -51,6 +51,13 @@ import type {
 } from './types'
 
 const PAGE_SIZE = 8
+const EMPTY_TASK_PAGE: TaskPage = {
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: PAGE_SIZE,
+}
+const CONFIRMATION_FILTER = 'needs_confirmation'
 const DEFAULT_REPO = 'https://github.com/jdfsank/shuttle'
 const statusLabels: Record<string, string> = {
   aligning_goal: '正在梳理目标',
@@ -87,6 +94,20 @@ function useQuery() {
     return () => window.removeEventListener('popstate', refresh)
   }, [])
   return query
+}
+
+function taskListPage(query: URLSearchParams) {
+  return Math.max(1, Number(query.get('page') ?? 1) || 1)
+}
+
+function taskListPath(query: URLSearchParams) {
+  const params = new URLSearchParams({
+    page: String(taskListPage(query)),
+    page_size: String(PAGE_SIZE),
+  })
+  const status = query.get('status')
+  if (status) params.set('status', status)
+  return `/tasks?${params}`
 }
 
 function GraphNodeView({
@@ -143,14 +164,13 @@ export default function App() {
   } | null>(null)
   const [sourceError, setSourceError] = useState('')
   const [sourceBusy, setSourceBusy] = useState(false)
-  const [tasks, setTasks] = useState<TaskPage>({
-    items: [],
-    total: 0,
-    page: 1,
-    page_size: PAGE_SIZE,
-  })
-  const [tasksBusy, setTasksBusy] = useState(false)
-  const [tasksError, setTasksError] = useState('')
+  const [taskList, setTaskList] = useState<{
+    path: string
+    result: { path: string; status: string; data: TaskPage } | null
+    busy: boolean
+    error: string
+  } | null>(null)
+  const latestTaskListRequest = useRef(0)
   const [taskRequest, setTaskRequest] = useState('')
   const [taskBusy, setTaskBusy] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -166,8 +186,26 @@ export default function App() {
   const [reviewTab, setReviewTab] = useState<'evidence' | 'diff'>('evidence')
   const streamRef = useRef<EventSource | null>(null)
 
-  const page = Math.max(1, Number(query.get('page') ?? 1) || 1)
+  const page = taskListPage(query)
   const statusFilter = query.get('status') ?? ''
+  const confirmationFilterActive = statusFilter === CONFIRMATION_FILTER
+  const listPath = taskListPath(query)
+  const currentTaskList = taskList?.path === listPath ? taskList : null
+  const lastResult = taskList?.result
+  // 翻页时只保留同一筛选的总数，不显示上一页的任务行。
+  const tasks =
+    lastResult?.path === listPath
+      ? lastResult.data
+      : {
+          ...EMPTY_TASK_PAGE,
+          page,
+          total: lastResult?.status === statusFilter ? lastResult.data.total : 0,
+        }
+  const tasksBusy = currentTaskList?.busy ?? true
+  const tasksError = currentTaskList?.error ?? ''
+  const pageCount = Math.ceil(tasks.total / tasks.page_size)
+  const hasPreviousPage = page > 1
+  const hasNextPage = page < pageCount
   const selectedTaskId = query.get('task') ?? ''
   const selectedRepo = repos.find((repo) => repo.id === selectedRepoId) ?? null
 
@@ -214,25 +252,38 @@ export default function App() {
     }
   }, [])
 
-  const loadTasks = useCallback(
-    async (nextPage = page, nextStatus = statusFilter) => {
-      setTasksBusy(true)
-      setTasksError('')
-      try {
-        const params = new URLSearchParams({
-          page: String(nextPage),
-          page_size: String(PAGE_SIZE),
-        })
-        if (nextStatus) params.set('status', nextStatus)
-        setTasks(await api<TaskPage>(`/tasks?${params}`))
-      } catch (error) {
-        setTasksError(asMessage(error))
-      } finally {
-        setTasksBusy(false)
+  const loadTasks = useCallback(async () => {
+    // 异步操作结束后也按当前 URL 刷新，不使用操作开始时的筛选条件。
+    const params = new URLSearchParams(window.location.search)
+    const path = taskListPath(params)
+    const status = params.get('status') ?? ''
+    const requestId = ++latestTaskListRequest.current
+    const isCurrent = () =>
+      requestId === latestTaskListRequest.current &&
+      path === taskListPath(new URLSearchParams(window.location.search))
+
+    setTaskList((previous) => ({
+      path,
+      result: previous?.result ?? null,
+      busy: true,
+      error: '',
+    }))
+    try {
+      const data = await api<TaskPage>(path)
+      if (isCurrent()) {
+        setTaskList({ path, result: { path, status, data }, busy: false, error: '' })
       }
-    },
-    [page, statusFilter],
-  )
+    } catch (error) {
+      if (isCurrent()) {
+        setTaskList((previous) => ({
+          path,
+          result: previous?.result ?? null,
+          busy: false,
+          error: asMessage(error),
+        }))
+      }
+    }
+  }, [])
 
   const loadTask = useCallback(async (taskId: string) => {
     if (!taskId) {
@@ -273,8 +324,8 @@ export default function App() {
     }
   }, [selectedRepoId, loadGraph])
   useEffect(() => {
-    void loadTasks(page, statusFilter)
-  }, [loadTasks, page, statusFilter])
+    void loadTasks()
+  }, [loadTasks, listPath])
   useEffect(() => {
     void loadTask(selectedTaskId)
   }, [selectedTaskId, loadTask])
@@ -403,9 +454,9 @@ export default function App() {
         }),
       })
       setTaskRequest('')
-      updateUrl({ task: task.id, repo: selectedRepo.id })
+      updateUrl({ task: task.id, repo: selectedRepo.id, page: '1' })
       await loadTask(task.id)
-      await loadTasks(1, statusFilter)
+      await loadTasks()
     } catch (error) {
       setActionError(asMessage(error))
     } finally {
@@ -1143,6 +1194,16 @@ export default function App() {
                 <p>目标、执行过程和验证证据都留在这里。</p>
               </div>
               <div className="task-filters">
+                <button
+                  type="button"
+                  className={`button ${confirmationFilterActive ? 'primary' : 'secondary'}`}
+                  aria-pressed={confirmationFilterActive}
+                  onClick={() =>
+                    changeFilter(confirmationFilterActive ? '' : CONFIRMATION_FILTER)
+                  }
+                >
+                  待我确认
+                </button>
                 <label className="filter-search">
                   <Search size={15} />
                   <select
@@ -1150,6 +1211,11 @@ export default function App() {
                     value={statusFilter}
                     onChange={(event) => changeFilter(event.target.value)}
                   >
+                    {confirmationFilterActive && (
+                      <option value={CONFIRMATION_FILTER} disabled>
+                        选择单个状态
+                      </option>
+                    )}
                     <option value="">所有状态</option>
                     <option value="awaiting_goal">确认目标</option>
                     <option value="awaiting_plan">确认方案</option>
@@ -1227,26 +1293,38 @@ export default function App() {
                 ))}
               </div>
             )}
-            {tasks.total > tasks.page_size && (
+            {pageCount > 1 && (
               <div className="pagination">
                 <span>
-                  第 {tasks.page} 页，共{' '}
-                  {Math.ceil(tasks.total / tasks.page_size)} 页
+                  第 {tasks.page} 页，共 {pageCount} 页
                 </span>
                 <div>
+                  {/* 到达第一页或末页时，让刚激活的按钮保留焦点。 */}
                   <button
                     className="icon-button"
                     aria-label="上一页"
-                    disabled={page <= 1}
-                    onClick={() => changePage(page - 1)}
+                    aria-disabled={!hasPreviousPage}
+                    tabIndex={hasPreviousPage ? undefined : -1}
+                    style={
+                      hasPreviousPage ? undefined : { opacity: 0.5, cursor: 'not-allowed' }
+                    }
+                    onClick={() => {
+                      if (hasPreviousPage) changePage(page - 1)
+                    }}
                   >
                     <ChevronLeft size={16} />
                   </button>
                   <button
                     className="icon-button"
                     aria-label="下一页"
-                    disabled={page >= Math.ceil(tasks.total / tasks.page_size)}
-                    onClick={() => changePage(page + 1)}
+                    aria-disabled={!hasNextPage}
+                    tabIndex={hasNextPage ? undefined : -1}
+                    style={
+                      hasNextPage ? undefined : { opacity: 0.5, cursor: 'not-allowed' }
+                    }
+                    onClick={() => {
+                      if (hasNextPage) changePage(page + 1)
+                    }}
                   >
                     <ChevronRight size={16} />
                   </button>

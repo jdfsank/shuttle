@@ -109,7 +109,10 @@ class Store:
     def tasks(self, status=None, page=1, page_size=25):
         sql = " FROM tasks"
         args = []
-        if status:
+        if status == "needs_confirmation":
+            sql += " WHERE status IN (?, ?)"
+            args.extend(("awaiting_goal", "awaiting_plan"))
+        elif status:
             sql += " WHERE status=?"
             args.append(status)
         with self.connection() as db:
