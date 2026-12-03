@@ -20,11 +20,16 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `请求失败（${response.status}）`
     try {
-      const body = (await response.json()) as {
-        detail?: string
-        message?: string
-      }
-      message = body.detail ?? body.message ?? message
+      const body = await response.json()
+      if (typeof body.detail === 'string') message = body.detail
+      else if (Array.isArray(body.detail)) {
+        const fields = body.detail
+          .filter((item: { msg?: string } | null) => item && typeof item.msg === 'string')
+          .map((item: { loc?: (number | string)[]; msg: string }) =>
+            [item.loc?.filter(part => part !== 'body').join('.'), item.msg].filter(Boolean).join(' · '),
+          )
+        if (fields.length) message = fields.join('\n')
+      } else if (typeof body.message === 'string') message = body.message
     } catch {
       /* the response body may be plain text */
     }

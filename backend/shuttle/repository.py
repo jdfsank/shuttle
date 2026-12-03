@@ -57,20 +57,24 @@ def _network_error(exc: BaseException) -> str:
 
 
 def _github_parts(url: str) -> tuple[str, str, str]:
-    parsed = urllib.parse.urlsplit(url.strip())
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        port = parsed.port
+    except ValueError as exc:
+        raise RepositoryError("仓库地址格式有误，请使用 https://github.com/所有者/仓库名") from exc
     if parsed.scheme != "https" or parsed.hostname not in {
         "github.com",
         "www.github.com",
     }:
-        raise RepositoryError("Only GitHub HTTPS repository URLs are supported")
-    if parsed.username or parsed.password or parsed.port:
+        raise RepositoryError("请使用 GitHub 仓库的 HTTPS 地址，例如 https://github.com/owner/repo")
+    if parsed.username or parsed.password or port is not None:
         raise RepositoryError(
-            "Credentials and custom ports are not allowed in repository URLs"
+            "仓库地址不能包含账号、密码或自定义端口。"
         )
     match = _REPO_PATH.fullmatch(parsed.path)
     if not match or match.group(1) in {".", ".."} or match.group(2) in {".", ".."}:
         raise RepositoryError(
-            "Expected a GitHub repository URL such as https://github.com/owner/repo"
+            "请粘贴仓库首页地址，例如 https://github.com/owner/repo"
         )
     return (
         match.group(1),

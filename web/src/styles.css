@@ -769,6 +769,24 @@ a {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.graph-node-path {
+  color: #78867c;
+  font: 9px/1.35 'Source Code Pro', monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.react-flow__edge {
+  cursor: pointer;
+}
+.react-flow__edge-text {
+  font-size: 9px;
+  font-weight: 600;
+}
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #28744e;
+  stroke-width: 2.4px;
+}
 .react-flow__handle {
   background: #6a9d7d;
   border: 2px solid white;
@@ -871,6 +889,137 @@ a {
 .source-title b,
 .source-title small {
   display: block;
+}
+.graph-edge-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid #e9ede9;
+  background: #f7faf7;
+}
+.graph-edge-details > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-right: auto;
+}
+.graph-edge-details b {
+  font-size: 10px;
+  color: #34443a;
+}
+.graph-edge-details span {
+  font: 9px 'Source Code Pro', monospace;
+  color: #77847b;
+}
+.graph-route-pattern {
+  display: block;
+  margin-top: 4px;
+  color: #365744;
+  font: 9px/1.45 'Source Code Pro', monospace;
+  overflow-wrap: anywhere;
+}
+.graph-edge-handlers {
+  display: grid;
+  flex-basis: 100%;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e5eae5;
+}
+.graph-edge-handlers > b {
+  color: #53675a;
+  font-size: 9px;
+}
+.graph-edge-handler {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #e5eae5;
+  border-radius: 5px;
+  background: #fff;
+}
+.graph-edge-handler > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  margin-right: auto;
+}
+.graph-edge-handler code,
+.graph-related-pattern {
+  color: #365744;
+  font: 9px/1.4 'Source Code Pro', monospace;
+  overflow-wrap: anywhere;
+}
+.graph-edge-handler small {
+  color: #77847b;
+  font: 9px 'Source Code Pro', monospace;
+}
+.graph-edge-handlers .graph-pattern-hint {
+  color: #866421;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.graph-edge-details button {
+  border: 1px solid #dce4dc;
+  border-radius: 5px;
+  padding: 5px 7px;
+  background: white;
+  color: #52685a;
+  font-size: 9px;
+  cursor: pointer;
+}
+.graph-related-edges {
+  display: grid;
+  gap: 6px;
+  padding: 9px 14px;
+  border-bottom: 1px solid #e9ede9;
+}
+.graph-related-edges > b {
+  color: #53675a;
+  font-size: 9px;
+}
+.graph-related-edge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid #e5eae5;
+  border-radius: 5px;
+  background: #fff;
+}
+.graph-related-edge > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: #68786d;
+  font: 9px/1.4 'Source Code Pro', monospace;
+}
+.graph-related-pattern {
+  display: block;
+  margin-top: 3px;
+  color: #365744;
+}
+.graph-related-edge button {
+  border: 0;
+  padding: 4px 5px;
+  background: transparent;
+  color: #497458;
+  font-size: 9px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.graph-related-edge .graph-handler-link {
+  flex-basis: 100%;
+  border: 1px solid #e4ebe4;
+  border-radius: 4px;
+  background: #f7faf7;
+  color: #405f4a;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .source-title b {
   font-size: 11px;
@@ -1261,6 +1410,14 @@ a {
   color: #8a958c;
   font-size: 9px;
 }
+.task-node-reference {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: #475b4e;
+  overflow-wrap: anywhere;
+}
 .drawer-error {
   margin: 12px 0;
 }
@@ -1345,6 +1502,14 @@ a {
   border-radius: 4px;
   padding: 4px 6px;
 }
+.draft-tag {
+  margin-left: auto;
+  font-size: 9px;
+  color: #806522;
+  background: #fbf4df;
+  border-radius: 4px;
+  padding: 4px 6px;
+}
 .confirmed-block > p {
   font-size: 11px;
   line-height: 1.7;
@@ -1374,6 +1539,25 @@ a {
   background: #eef2ee;
   color: #64776a;
   font-size: 9px;
+}
+.confirmed-clarifications {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid #edf0ed;
+}
+.confirmed-clarification {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.confirmed-clarification b {
+  color: #657168;
+  font-weight: 500;
+}
+.confirmed-clarification span {
+  color: #34483a;
 }
 .workflow-wait {
   margin-top: 13px;
@@ -1692,6 +1876,18 @@ a {
   max-height: 190px;
   overflow: auto;
 }
+.check-stage {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid #dce2dc;
+  overflow-wrap: anywhere;
+}
+.check-stage b {
+  color: #35483f;
+  font-size: 11px;
+}
 .evidence-empty {
   min-height: 130px;
   display: flex;
@@ -1747,6 +1943,36 @@ a {
   color: #819087;
   line-height: 1.5;
   margin-top: 4px;
+}
+.publish-details {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+.publish-details > div {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.publish-details dt {
+  color: #819087;
+  font-size: 9px;
+}
+.publish-details dd {
+  margin: 0;
+  color: #4f5e54;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+.publish-reconfirmation {
+  margin: 10px 0 0;
+  padding: 8px 9px;
+  border-radius: 6px;
+  background: #fff8e8;
+  color: #755a1b;
+  font-size: 9px;
+  line-height: 1.6;
 }
 .publish-box .button {
   flex: none;
@@ -2054,6 +2280,32 @@ a {
   .source-head {
     padding: 0 10px;
   }
+  .graph-edge-details {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+  .graph-edge-details > div {
+    flex-basis: 100%;
+  }
+  .graph-edge-handlers {
+    flex-basis: 100%;
+  }
+  .graph-edge-details button {
+    flex: 1;
+  }
+  .graph-related-edges {
+    padding: 8px 10px;
+  }
+  .graph-related-edge {
+    flex-wrap: wrap;
+  }
+  .graph-related-edge > span {
+    flex-basis: 100%;
+  }
+  .graph-related-edge button {
+    flex: 1;
+    white-space: normal;
+  }
   .source-code code span {
     padding: 0 10px;
   }
@@ -2325,4 +2577,17 @@ a {
 .revise-plan-button:hover {
   border-color: #b9d0bf;
   background: #f4f8f4;
+}
+
+.route-precedence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.route-precedence small {
+  color: #53665a;
+  font-size: 11px;
 }

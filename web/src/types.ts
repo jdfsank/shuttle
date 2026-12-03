@@ -19,9 +19,18 @@ export type GraphEdge = {
   source: string
   target: string
   kind: string
-  confidence: number
+  confidence: string
   path: string
   line: number
+  pattern?: string
+  pattern_uncertain?: boolean
+  request_method?: string
+  django_group?: string
+  django_order?: number
+  reachable?: boolean
+  declared_kind?: string
+  http_method?: string
+  shadowed_by?: { path: string; line: number }
 }
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] }
 export type VerificationEnvironment = {
@@ -32,6 +41,11 @@ export type VerificationEnvironment = {
   database?: 'sqlite' | 'postgres'
   flags?: Record<string, string>
 }
+type CheckStage = {
+  status: string
+  exit_code?: number | null
+  log?: string
+}
 export type Check = {
   name: string
   profile: string
@@ -41,6 +55,13 @@ export type Check = {
   timeout_seconds?: number
   acceptance: number[]
   environment?: VerificationEnvironment
+  baseline_files?: string[]
+  exit_code?: number | null
+  verification?: {
+    candidate: CheckStage
+    baseline: CheckStage | null
+    restored_files: string[]
+  }
   status: 'passed' | 'failed' | 'not_run' | 'blocked' | string
   log: string
   artifacts?: { name: string; url: string }[]
@@ -67,7 +88,7 @@ export type Goal = {
 export type Plan = {
   scope: string[]
   constraints: string[]
-  checks: Omit<Check, 'status' | 'log' | 'artifacts'>[]
+  checks: Omit<Check, 'status' | 'log' | 'artifacts' | 'exit_code' | 'verification'>[]
 }
 export type TaskStatus =
   | 'aligning_goal'
@@ -93,6 +114,15 @@ export type Task = {
   error?: string
   pr_url?: string
   node_id?: string
+  base?: string
+  candidate?: string
+  publish_reconfirmation?: {
+    reason: 'base_advanced' | string
+    previous_base: string
+    base: string
+    validated_round: number
+  }
+  approvals?: { kind: 'goal' | 'plan' | string }[]
 }
 export type TaskPage = {
   items: Task[]

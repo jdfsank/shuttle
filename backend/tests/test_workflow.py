@@ -309,3 +309,49 @@ def test_goal_questions_and_immutable_approval(lab):
             complete["approvals"][0]["document"]["clarifications"][0]["answer"]
             == "所有状态"
         )
+
+
+@pytest.mark.parametrize(
+    "baseline_files",
+    [["."], ["checks"], ["test_lsit.py"], ["missing.py"]],
+)
+def test_invalid_baseline_file_is_rejected_before_plan_approval(
+    lab, baseline_files
+):
+    home, upstream = lab
+    checks = upstream / "checks"
+    checks.mkdir()
+    (checks / "step.py").write_text("print('check')\n")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "-m", "add verification directory")
+
+    with workbench(home) as client:
+        task = begin(client)
+        path = "/api/tasks/" + task["id"]
+        assert (
+            client.post(
+                path + "/goal",
+                json={"version": task["version"], "goal": GOAL},
+            ).status_code
+            == 202
+        )
+        awaiting_plan = wait(client, task["id"], {"awaiting_plan"})
+        plan = {
+            **PLAN,
+            "checks": [
+                {**PLAN["checks"][0], "baseline_files": baseline_files},
+                PLAN["checks"][1],
+            ],
+        }
+
+        response = client.post(
+            path + "/plan",
+            json={"version": awaiting_plan["version"], "plan": plan},
+        )
+
+        assert response.status_code == 422
+        assert "基线验收文件" in str(response.json()["detail"])
+        rejected = client.get(path).json()
+        assert rejected["status"] == "awaiting_plan"
+        assert [approval["kind"] for approval in rejected["approvals"]] == ["goal"]
+        assert rejected["plan"] == awaiting_plan["plan"]

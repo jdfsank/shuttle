@@ -212,6 +212,7 @@ test('supports import, source inspection, both confirmations, evidence, and PR r
   await page.getByLabel('修改需求').fill('为 HTTP 请求增加有界重试。')
   await page.getByRole('button', { name: /开始目标对齐/ }).click()
   await expect(page.getByRole('heading', { name: '确认目标' })).toBeVisible()
+  await expect(page.locator('.task-node-reference code')).toHaveText('router')
   await page.getByRole('button', { name: '确认目标', exact: true }).click()
   await expect(
     page.getByText('请先回答所有澄清问题，再确认目标。'),
@@ -268,7 +269,7 @@ test('supports import, source inspection, both confirmations, evidence, and PR r
   ).toBeVisible()
   await page.getByRole('button', { name: /确认方案并执行/ }).click()
   await expect(page.getByText('重试逻辑通过验证。')).toBeVisible()
-  await page.getByRole('button', { name: /创建拉取请求/ }).click()
+  await page.getByRole('button', { name: '创建草稿 PR' }).click()
   await expect(
     page.getByRole('link', { name: /打开 GitHub 拉取请求/ }),
   ).toHaveAttribute('href', 'https://github.com/jdfsank/shuttle/pull/42')

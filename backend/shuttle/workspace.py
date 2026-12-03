@@ -113,14 +113,19 @@ def source_file(root: Path, relative: str):
 
 
 def gate_paths(root, base, tip, checks):
-    commands = "\n".join(c["command"] for c in checks)
+    declared = {
+        path
+        for check in checks
+        for path in check.get("baseline_files", [])
+        if isinstance(path, str)
+    }
     protected = []
     for raw in changed(root, base, tip):
         path = PurePosixPath(raw)
         name = path.name.lower()
         relevant = (
             any(
-                x.lower() in ("tests", "test", "e2e", "__tests__", "scripts")
+                x.lower() in ("tests", "test", "e2e", "__tests__")
                 for x in path.parts
             )
             or re.search(r"(^test_|[._](test|spec)[._]|_test\.py$)", name)
@@ -138,11 +143,38 @@ def gate_paths(root, base, tip, checks):
                 "agents.md",
             }
             or name.startswith(("playwright.config.", "vitest.config.", "jest.config."))
-            or raw in commands
+            or raw in declared
         )
-        if relevant and git(root, "ls-tree", base, "--", raw):
+        if relevant and git(
+            root, "--literal-pathspecs", "ls-tree", base, "--", raw
+        ):
             protected.append(raw)
     return protected
+
+
+def validate_baseline_files(root, base, checks):
+    for check in checks:
+        for path in check.get("baseline_files", []):
+            entry = git(
+                root,
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                base,
+                "--",
+                path,
+                binary=True,
+            )
+            record = entry.split(b"\0", 1)[0]
+            metadata, separator, _ = record.partition(b"\t")
+            fields = metadata.split()
+            if (
+                not separator
+                or len(fields) < 2
+                or fields[0] not in {b"100644", b"100755"}
+                or fields[1] != b"blob"
+            ):
+                raise ValueError(f"基线验收文件不存在或不是普通文件：{path}")
 
 
 def restore_gates(root, base, paths):

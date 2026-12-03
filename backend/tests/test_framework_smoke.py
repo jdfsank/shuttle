@@ -25,28 +25,7 @@ def test_fastapi_cross_module_route_invocation():
         sys.path.remove(str(FIXTURE_ROOT))
 
 
-def test_django_nested_include_and_drf_routes_invocation():
-    django = pytest.importorskip("django")
-    pytest.importorskip("rest_framework")
-    from django.conf import settings
-
-    if not settings.configured:
-        settings.configure(
-            SECRET_KEY="test-only",
-            DEBUG=True,
-            ROOT_URLCONF="backend.django_project.urls",
-            ALLOWED_HOSTS=["testserver"],
-            INSTALLED_APPS=[
-                "django.contrib.auth",
-                "django.contrib.contenttypes",
-                "rest_framework",
-            ],
-            DATABASES={
-                "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
-            },
-            MIDDLEWARE=[],
-        )
-    django.setup()
+def test_django_nested_include_and_drf_routes_invocation(django_runtime):
     from django.test import Client
 
     sys.path.insert(0, str(FIXTURE_ROOT))

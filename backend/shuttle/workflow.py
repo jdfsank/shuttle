@@ -23,6 +23,16 @@ def draft_body(task):
     lines.extend(
         f"{i}. {answer}" for i, answer in enumerate(task["goal"]["acceptance"], 1)
     )
+    clarifications = [
+        item
+        for item in task["goal"].get("clarifications", [])
+        if item.get("question") and item.get("answer", "").strip()
+    ]
+    if clarifications:
+        lines.extend(["", "## 已确认的补充说明"])
+        lines.extend(
+            f"- {item['question']}：{item['answer']}" for item in clarifications
+        )
     lines.extend(
         [
             "",
@@ -43,6 +53,25 @@ def draft_body(task):
         if check.get("exit_code") is not None:
             details.append(f"退出码 {check['exit_code']}")
         lines.append(f"- **{check['name']}** · " + " · ".join(details))
+        verification = check.get("verification")
+        if isinstance(verification, dict):
+            candidate = verification.get("candidate") or {}
+            baseline = verification.get("baseline")
+            if isinstance(candidate, dict):
+                lines.append(
+                    "  - 候选检查："
+                    + str(candidate.get("status", "unknown"))
+                    + _exit_code_text(candidate.get("exit_code"))
+                )
+            if isinstance(baseline, dict):
+                lines.append(
+                    "  - 基线复核："
+                    + str(baseline.get("status", "unknown"))
+                    + _exit_code_text(baseline.get("exit_code"))
+                )
+            restored = verification.get("restored_files")
+            if isinstance(restored, list) and restored:
+                lines.append("  - 基线复核恢复文件：" + ", ".join(restored))
     lines.extend(
         [
             "",
@@ -65,6 +94,39 @@ def draft_body(task):
         ]
     )
     return "\n".join(lines)[:60_000]
+
+
+def _exit_code_text(value):
+    return f"，退出码 {value}" if value is not None else "，退出码未知"
+
+
+def _verification_result(candidate, baseline, restored_files):
+    stages = [candidate, *([baseline] if baseline is not None else [])]
+    statuses = [stage.get("status") for stage in stages]
+    if "blocked" in statuses:
+        status = "blocked"
+    elif all(value == "passed" for value in statuses):
+        status = "passed"
+    else:
+        status = "failed"
+
+    exit_code = candidate.get("exit_code")
+    if exit_code in (None, 0) and baseline is not None:
+        exit_code = baseline.get("exit_code")
+
+    logs = ["候选检查\n" + str(candidate.get("log", ""))]
+    if baseline is not None:
+        logs.append("基线验收规则复核\n" + str(baseline.get("log", "")))
+    return {
+        "status": status,
+        "exit_code": exit_code,
+        "log": "\n\n".join(logs),
+        "verification": {
+            "candidate": candidate,
+            "baseline": baseline,
+            "restored_files": list(restored_files),
+        },
+    }
 
 
 class Workflow:
@@ -261,26 +323,26 @@ class Workflow:
                         / str(i + 1)
                     )
                     artifact_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    result = await runner.verify(
+                    candidate_result = await runner.verify(
                         root, {**check, "_artifacts_dir": str(artifact_dir)}
                     )
-                    result["artifacts"] = [
+                    candidate_result["artifacts"] = [
                         {
                             "name": name,
                             "url": f"/api/tasks/{key}/artifacts/{current['round']}/{i + 1}/{quote(name, safe='')}",
                         }
-                        for name in result.get("artifacts", [])
+                        for name in candidate_result.get("artifacts", [])
                         if isinstance(name, str) and Path(name).name == name
                     ]
-                    if result["status"] == "passed" and protected:
-                        control = await runner.verify(protected_root, check)
-                        result = dict(
-                            result,
-                            status=control["status"],
-                            log=result.get("log", "")
-                            + "\n\n基线验收规则复核\n"
-                            + control.get("log", ""),
-                        )
+                    baseline_result = None
+                    if candidate_result.get("status") == "passed" and protected:
+                        baseline_result = await runner.verify(protected_root, check)
+                    result = {
+                        **candidate_result,
+                        **_verification_result(
+                            candidate_result, baseline_result, protected
+                        ),
+                    }
                     pending[i] = {**check, **result, "candidate": tip}
                     self.store.update(
                         key, history=history, message="验证结束 · " + check["name"]
@@ -321,12 +383,32 @@ class Workflow:
                     }
                 ]
                 if all(s == "passed" for s in statuses) and not important:
+                    refreshed = self.store.task(key)
+                    pending_base = refreshed.get("publish_reconfirmation_pending_base")
+                    publication = (
+                        {
+                            "reason": "base_advanced",
+                            "previous_base": pending_base,
+                            "base": base,
+                            "validated_round": current["round"],
+                        }
+                        if pending_base
+                        else None
+                    )
                     self.store.update(
                         key,
                         status="ready",
                         error="",
                         retry_stage=None,
                         message="已完成，等待查看结果并发布",
+                        **(
+                            {
+                                "publish_reconfirmation": publication,
+                                "publish_reconfirmation_pending_base": None,
+                            }
+                            if publication
+                            else {}
+                        ),
                     )
                     return
         self.store.update(
@@ -359,6 +441,7 @@ class Workflow:
                 retry_stage="refresh",
                 error="",
                 message="目标分支已更新，正在重建候选版本",
+                publish_reconfirmation_pending_base=item["base"],
             )
             try:
                 await self.refresh(item)

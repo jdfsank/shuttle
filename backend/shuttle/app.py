@@ -23,7 +23,7 @@ from .models import (
 )
 from .store import Conflict, Store
 from .workflow import Workflow
-from .workspace import source_file
+from .workspace import source_file, validate_baseline_files
 
 
 def data_home():
@@ -180,6 +180,12 @@ def create_app(home: Path | None = None, *, web_dist: Path | None = None):
         for c in payload.plan.checks:
             if c.profile not in {"node", "python", "playwright", "fullstack"}:
                 raise ValueError("未知验证配置：" + c.profile)
+        await asyncio.to_thread(
+            validate_baseline_files,
+            app.state.workflow.source(item),
+            item["base"],
+            [check.model_dump(exclude_none=True) for check in payload.plan.checks],
+        )
         revised = item.get("revising_from")
         verify_only = bool(
             revised

@@ -40,6 +40,7 @@ import type {
   Check as CheckType,
   Finding,
   Graph,
+  GraphEdge,
   GraphNode,
   Health,
   Plan,
@@ -62,6 +63,81 @@ const statusLabels: Record<string, string> = {
   blocked: '需要处理',
   publishing: '正在创建 PR',
   published: '已创建 PR',
+}
+
+function relationshipLabel(kind: string) {
+  if (kind === 'shadowed_route') return '已遮蔽的路由声明'
+  if (kind.startsWith('shadowed_handles_')) return `${kind.slice('shadowed_handles_'.length)} 处理关系 · 已遮蔽`
+  if (kind === 'uses_view_class') return '注册的视图类'
+  if (kind === 'handles_ANY') return '函数入口 · HTTP 方法由视图决定'
+  const match = /^possible_(handles|defines)_(.+)$/.exec(kind)
+  if (!match) return kind
+  const target = match[1] === 'handles' ? '处理函数' : '路由声明'
+  return `${match[2].toUpperCase()} ${target} · 待运行时确认`
+}
+
+function edgeKind(kind: string) {
+  return kind.replace(/^possible_/, '')
+}
+
+function handlerEdgesFor(edge: GraphEdge, edges: GraphEdge[]) {
+  if (edge.reachable === false) return []
+  const kind = edgeKind(edge.kind)
+  if (kind.startsWith('handles_')) return [edge]
+
+  const requestMethod =
+    kind === 'calls_api' ? edge.request_method?.toUpperCase() : undefined
+  const method = kind.startsWith('defines_')
+    ? kind.slice('defines_'.length).toLowerCase()
+    : null
+  return edges.filter((candidate) => {
+    if (candidate.reachable === false) return false
+    const candidateKind = edgeKind(candidate.kind)
+    if (!candidateKind.startsWith('handles_') || candidate.source !== edge.target)
+      return false
+    if (requestMethod) {
+      const handlerMethod = candidateKind.slice('handles_'.length).toUpperCase()
+      if (handlerMethod !== requestMethod && handlerMethod !== 'ANY') return false
+    }
+    if (method && candidateKind.slice('handles_'.length).toLowerCase() !== method)
+      return false
+    return kind === 'calls_api' || !edge.pattern || candidate.pattern === edge.pattern
+  })
+}
+
+function hasOverlappingRoutePatterns(edge: GraphEdge, edges: GraphEdge[]) {
+  const kind = edgeKind(edge.kind)
+  const routeId = kind.startsWith('handles_') ? edge.source : edge.target
+  const patterns = new Set(
+    edges
+      .filter(
+        (candidate) =>
+          edgeKind(candidate.kind).startsWith('handles_') &&
+          candidate.source === routeId &&
+          !!candidate.pattern,
+      )
+      .map((candidate) => candidate.pattern),
+  )
+  return patterns.size > 1
+}
+
+function RoutePrecedence({ edge, onOpen }: {
+  edge: GraphEdge
+  onOpen: (path: string, line: number) => void
+}) {
+  const winner = edge.shadowed_by
+  if (edge.django_order == null && !winner) return null
+  return (
+    <div className="route-precedence">
+      {edge.django_order != null && <small>匹配顺序 {edge.django_order} · {edge.django_group}</small>}
+      {winner && (
+        <>
+          <small>{edge.http_method ? `${edge.http_method} · ` : ''}先匹配 {winner.path}:{winner.line}</small>
+          <button type="button" onClick={() => onOpen(winner.path, winner.line)}>查看先匹配的声明</button>
+        </>
+      )}
+    </div>
+  )
 }
 
 function updateUrl(changes: Record<string, string | null>) {
@@ -92,7 +168,7 @@ function useQuery() {
 function GraphNodeView({
   data,
 }: {
-  data: { label: string; kind: string; active: boolean }
+  data: { label: string; kind: string; path: string; active: boolean }
 }) {
   return (
     <>
@@ -100,6 +176,7 @@ function GraphNodeView({
       <div className={`graph-node ${data.active ? 'is-active' : ''}`}>
         <span className="graph-node-kind">{data.kind}</span>
         <span className="graph-node-label">{data.label}</span>
+        <span className="graph-node-path">{data.path}</span>
       </div>
       <Handle type="source" position={Position.Right} />
     </>
@@ -128,6 +205,9 @@ export default function App() {
   const [healthBusy, setHealthBusy] = useState(false)
   const [repos, setRepos] = useState<Repo[]>([])
   const [repoError, setRepoError] = useState('')
+  const [importError, setImportError] = useState('')
+  const importInFlight = useRef(false)
+  const repoUrlField = useRef<HTMLInputElement>(null)
   const [repoUrl, setRepoUrl] = useState(DEFAULT_REPO)
   const [branch, setBranch] = useState('')
   const [importBusy, setImportBusy] = useState(false)
@@ -136,6 +216,13 @@ export default function App() {
   const [graphBusy, setGraphBusy] = useState(false)
   const [graphError, setGraphError] = useState('')
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
+  const [selectedEdge, setSelectedEdge] = useState<Graph['edges'][number] | null>(null)
+  const sourceRequestRef = useRef(0)
+  const [sourceTarget, setSourceTarget] = useState<{
+    label: string
+    path: string
+    line: number
+  } | null>(null)
   const [source, setSource] = useState<{
     path: string
     content: string
@@ -165,11 +252,21 @@ export default function App() {
   const [checksDraft, setChecksDraft] = useState('[]')
   const [reviewTab, setReviewTab] = useState<'evidence' | 'diff'>('evidence')
   const streamRef = useRef<EventSource | null>(null)
+  const repoRefreshAttempts = useRef(new Set<string>())
 
   const page = Math.max(1, Number(query.get('page') ?? 1) || 1)
   const statusFilter = query.get('status') ?? ''
   const selectedTaskId = query.get('task') ?? ''
   const selectedRepo = repos.find((repo) => repo.id === selectedRepoId) ?? null
+  const activeTaskRepo = activeTask
+    ? repos.find((repo) => repo.id === activeTask.repo_id) ?? null
+    : null
+  const goalConfirmed = activeTask
+    ? !['aligning_goal', 'awaiting_goal'].includes(activeTask.status) &&
+      (activeTask.status !== 'blocked' ||
+        activeTask.approvals?.some((approval) => approval.kind === 'goal') ===
+          true)
+    : false
 
   const loadHealth = useCallback(async () => {
     setHealthBusy(true)
@@ -198,11 +295,19 @@ export default function App() {
   const loadGraph = useCallback(async (repoId: string) => {
     if (!repoId) {
       setGraph(null)
+      sourceRequestRef.current += 1
+      setSelectedNode(null)
+      setSelectedEdge(null)
+      setSourceTarget(null)
+      setSource(null)
       return
     }
     setGraphBusy(true)
     setGraphError('')
+    sourceRequestRef.current += 1
     setSelectedNode(null)
+    setSelectedEdge(null)
+    setSourceTarget(null)
     setSource(null)
     try {
       setGraph(await api<Graph>(`/repos/${encodeURIComponent(repoId)}/graph`))
@@ -242,6 +347,12 @@ export default function App() {
     setDetailBusy(true)
     try {
       const task = await api<Task>(`/tasks/${encodeURIComponent(taskId)}`)
+      if (repos.some((repo) => repo.id === task.repo_id)) {
+        repoRefreshAttempts.current.delete(task.repo_id)
+      } else if (!repoRefreshAttempts.current.has(task.repo_id)) {
+        repoRefreshAttempts.current.add(task.repo_id)
+        setRepos(await api<Repo[]>('/repos'))
+      }
       setActiveTask(task)
       setActionError('')
       setGoalDraft(task.goal?.goal ?? '')
@@ -259,7 +370,7 @@ export default function App() {
     } finally {
       setDetailBusy(false)
     }
-  }, [])
+  }, [repos])
 
   useEffect(() => {
     void loadHealth()
@@ -336,6 +447,7 @@ export default function App() {
         data: {
           label: node.label,
           kind: node.kind,
+          path: node.path,
           active: selectedNode?.id === node.id,
         },
       }
@@ -344,26 +456,54 @@ export default function App() {
   const visibleEdges = useMemo<Edge[]>(
     () =>
       (graph?.edges ?? []).map((edge, i) => ({
-        id: `${edge.source}-${edge.target}-${i}`,
+        id: `graph-edge-${i}`,
         source: edge.source,
         target: edge.target,
-        label: edge.kind,
+        label: relationshipLabel(edge.kind),
+        title: [
+          relationshipLabel(edge.kind),
+          `${edge.path}:${edge.line}`,
+          edge.confidence,
+          edge.pattern ? `匹配模式 ${edge.pattern}` : '',
+          edge.request_method ? `请求方法 ${edge.request_method}` : '',
+        ].filter(Boolean).join(' · '),
         animated: false,
-        style: { stroke: '#8d9a91', strokeWidth: 1.4 },
-        labelStyle: { fill: '#59685e', fontSize: 10 },
+        style: {
+          stroke: selectedEdge === edge ? '#28744e' : '#8d9a91',
+          strokeWidth: selectedEdge === edge ? 2.4 : 1.4,
+          strokeDasharray: edge.reachable === false || edge.kind.startsWith('possible_') ? '5 3' : undefined,
+          cursor: 'pointer',
+        },
+        labelStyle: { fill: '#435b4a', fontSize: 10 },
+        labelBgStyle: { fill: '#fbfcfa', fillOpacity: 0.95 },
+        labelBgPadding: [4, 2] as [number, number],
       })),
-    [graph],
+    [graph, selectedEdge],
+  )
+  const selectedHandlerEdges = useMemo(
+    () =>
+      selectedEdge && graph
+        ? handlerEdgesFor(selectedEdge, graph.edges)
+        : [],
+    [graph, selectedEdge],
   )
 
   const handleRepoSelect = (repoId: string) => {
+    sourceRequestRef.current += 1
+    setSelectedNode(null)
+    setSelectedEdge(null)
+    setSourceTarget(null)
+    setSource(null)
     setSelectedRepoId(repoId)
     updateUrl({ repo: repoId || null, task: null })
   }
 
   async function importRepo(event: React.FormEvent) {
     event.preventDefault()
+    if (importInFlight.current || !repoUrl.trim()) return
+    importInFlight.current = true
     setImportBusy(true)
-    setRepoError('')
+    setImportError('')
     try {
       const repo = await api<Repo>('/repos', {
         method: 'POST',
@@ -378,8 +518,10 @@ export default function App() {
       handleRepoSelect(repo.id)
       setBranch('')
     } catch (error) {
-      setRepoError(asMessage(error))
+      setImportError(asMessage(error))
+      repoUrlField.current?.focus()
     } finally {
+      importInFlight.current = false
       setImportBusy(false)
     }
   }
@@ -622,27 +764,48 @@ export default function App() {
     setActionError(asMessage(error))
   }
 
-  const openSource = async (node: GraphNode) => {
-    if (!selectedRepoId || !node.path) return
-    setSelectedNode(node)
-    setSourceBusy(true)
+  const openLocation = async (label: string, path: string, line: number) => {
+    if (!selectedRepoId) return
+    const requestId = ++sourceRequestRef.current
+    setSourceTarget({ label, path, line })
     setSourceError('')
     setSource(null)
+    if (!path) {
+      setSourceBusy(false)
+      return
+    }
+    setSourceBusy(true)
     try {
       const params = new URLSearchParams({
-        path: node.path,
-        line: String(node.line ?? 1),
+        path,
+        line: String(line || 1),
       })
-      setSource(
-        await api<{ path: string; content: string; start_line: number }>(
-          `/repos/${encodeURIComponent(selectedRepoId)}/source?${params}`,
-        ),
+      const result = await api<{ path: string; content: string; start_line: number }>(
+        `/repos/${encodeURIComponent(selectedRepoId)}/source?${params}`,
       )
+      if (sourceRequestRef.current === requestId) setSource(result)
     } catch (error) {
-      setSourceError(asMessage(error))
+      if (sourceRequestRef.current === requestId) setSourceError(asMessage(error))
     } finally {
-      setSourceBusy(false)
+      if (sourceRequestRef.current === requestId) setSourceBusy(false)
     }
+  }
+
+  const openSource = (node: GraphNode) => {
+    setSelectedNode(node)
+    setSelectedEdge(null)
+    void openLocation(node.label, node.path, node.line)
+  }
+
+  const openWinningDeclaration = (path: string, line: number) => {
+    setSelectedNode(null)
+    setSelectedEdge(null)
+    void openLocation('先匹配的路由声明', path, line)
+  }
+
+  const openGraphEdge = (edge: GraphEdge) => {
+    setSelectedEdge(edge)
+    void openLocation(`${relationshipLabel(edge.kind)} 关系证据`, edge.path, edge.line)
   }
 
   const changePage = (next: number) =>
@@ -776,7 +939,7 @@ export default function App() {
                 <div className="panel-head">
                   <div>
                     <h2>连接一个 GitHub 仓库</h2>
-                    <p>导入后会生成可浏览的依赖关系图。</p>
+                    <p id="repo-url-hint">请粘贴 GitHub 仓库的 HTTPS 地址，分支留空使用默认分支。</p>
                   </div>
                   <GitBranch size={18} />
                 </div>
@@ -785,7 +948,9 @@ export default function App() {
                   <GitBranch size={16} />
                   <input
                     id="repo-url"
+                    ref={repoUrlField}
                     aria-label="仓库地址"
+                    aria-describedby={importError ? 'repo-url-hint import-error' : 'repo-url-hint'}
                     value={repoUrl}
                     onChange={(event) => setRepoUrl(event.target.value)}
                     placeholder="https://github.com/org/project"
@@ -802,17 +967,11 @@ export default function App() {
                   onChange={(event) => setBranch(event.target.value)}
                   placeholder="默认分支"
                 />
-                {repoError && (
-                  <div className="inline-error">
+                {importError && (
+                  <div className="inline-error" id="import-error" role="alert">
                     <AlertCircle size={15} />
-                    <span>{repoError}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRepoError('')
-                        void loadRepos()
-                      }}
-                    >
+                    <span>{importError}</span>
+                    <button type="submit" disabled={importBusy || !repoUrl.trim()}>
                       重试
                     </button>
                   </div>
@@ -835,6 +994,12 @@ export default function App() {
                   <ShieldCheck size={14} /> 导入时只读，确认执行后才写入改动
                 </div>
               </form>
+              {repoError && (
+                <div className="recent-repos inline-error" role="alert">
+                  <span>仓库列表加载失败。{repoError}</span>
+                  <button type="button" onClick={() => void loadRepos()}>重新加载列表</button>
+                </div>
+              )}
               {repos.length > 0 && (
                 <div className="recent-repos">
                   <div className="subsection-title">最近分析的仓库</div>
@@ -914,7 +1079,7 @@ export default function App() {
                         架构图
                       </span>
                     </div>
-                    <p>选择一个节点查看源码，也可以从这里开始描述改动。</p>
+                    <p>点击节点或连线查看源码证据，也可以从所选节点开始描述改动。</p>
                   </div>
                   <div className="graph-tools">
                     <span className="node-count">
@@ -964,6 +1129,12 @@ export default function App() {
                         )
                         if (found) void openSource(found)
                       }}
+                      onEdgeClick={(_, edge) => {
+                        const edgeIndex = Number(edge.id.replace('graph-edge-', ''))
+                        const found = graph.edges[edgeIndex]
+                        if (!found) return
+                        openGraphEdge(found)
+                      }}
                     >
                       <Background color="#dce2dc" gap={24} size={1} />
                       <Controls
@@ -994,15 +1165,17 @@ export default function App() {
                 )}
               </section>
 
-              {selectedNode && (
+              {sourceTarget && (
                 <section className="source-panel panel">
                   <div className="source-head">
                     <div className="source-title">
                       <FileCode2 size={17} />
                       <div>
-                        <b>{selectedNode.label}</b>
+                        <b>{sourceTarget.label}</b>
                         <small>
-                          {selectedNode.path}:{selectedNode.line}
+                          {sourceTarget.path
+                            ? `${sourceTarget.path}:${sourceTarget.line}`
+                            : '无直接源码位置'}
                         </small>
                       </div>
                     </div>
@@ -1014,13 +1187,16 @@ export default function App() {
                         }
                       >
                         <Sparkles size={14} />
-                        基于此文件提需求
+                        {selectedNode?.path ? '基于此文件提需求' : '基于此节点提需求'}
                       </button>
                       <button
                         className="icon-button"
                         aria-label="关闭源码"
                         onClick={() => {
+                          sourceRequestRef.current += 1
                           setSelectedNode(null)
+                          setSelectedEdge(null)
+                          setSourceTarget(null)
                           setSource(null)
                         }}
                       >
@@ -1028,6 +1204,169 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {selectedEdge && graph && (
+                    <div className="graph-edge-details">
+                      <div>
+                        <b>{relationshipLabel(selectedEdge.kind)}</b>
+                        <RoutePrecedence edge={selectedEdge} onOpen={openWinningDeclaration} />
+                        <span>
+                          {selectedEdge.confidence} 置信度 · {selectedEdge.path}:{selectedEdge.line}
+                          {selectedEdge.request_method && ` · ${selectedEdge.request_method} 请求`}
+                        </span>
+                        {selectedEdge.pattern && (
+                          <code className="graph-route-pattern">
+                            {edgeKind(selectedEdge.kind) === 'calls_api'
+                              ? '客户端路径'
+                              : '服务端匹配模式'}{' '}
+                            {selectedEdge.pattern}{selectedEdge.pattern_uncertain && '（参数范围待运行时确认）'}
+                          </code>
+                        )}
+                      </div>
+                      <button
+                        className="small-button secondary"
+                        onClick={() => {
+                          const endpoint = graph.nodes.find((node) => node.id === selectedEdge.source)
+                          if (endpoint) openSource(endpoint)
+                        }}
+                      >
+                        打开关系起点
+                      </button>
+                      <button
+                        className="small-button secondary"
+                        onClick={() => {
+                          const endpoint = graph.nodes.find((node) => node.id === selectedEdge.target)
+                          if (endpoint) openSource(endpoint)
+                        }}
+                      >
+                        打开关系终点
+                      </button>
+                      {selectedHandlerEdges.length > 0 && (
+                        <div className="graph-edge-handlers">
+                          <b>
+                            {edgeKind(selectedEdge.kind) === 'calls_api'
+                              ? '服务端候选处理器'
+                              : '对应处理器'}
+                          </b>
+                          {selectedHandlerEdges.map(
+                            (handlerEdge, index) => {
+                              const handler = graph.nodes.find(
+                                (node) => node.id === handlerEdge.target,
+                              )
+                              return (
+                                <div
+                                  className="graph-edge-handler"
+                                  key={`${handlerEdge.pattern ?? handlerEdge.target}:${index}`}
+                                >
+                                  <span>
+                                    <code>
+                                      {relationshipLabel(handlerEdge.kind)} ·{' '}
+                                      {handlerEdge.pattern ?? '未提供独立路由模式'}
+                                    </code>
+                                    {handler && (
+                                      <small>
+                                        {handler.label} · {handler.path}:{handler.line}
+                                      </small>
+                                    )}
+                                  </span>
+                                  <button
+                                    disabled={!handler?.path}
+                                    onClick={() => handler && openSource(handler)}
+                                  >
+                                    打开处理器
+                                  </button>
+                                </div>
+                              )
+                            },
+                          )}
+                          {hasOverlappingRoutePatterns(selectedEdge, graph.edges) && (
+                            <span className="graph-pattern-hint">
+                              此路径对应多条规则。请核对匹配模式；多个模式均匹配时，Django 使用最先匹配的声明。
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {selectedNode && graph && (
+                    <div className="graph-related-edges">
+                      <b>节点关联关系</b>
+                      {graph.edges
+                        .filter(
+                          (edge) =>
+                            edge.source === selectedNode.id ||
+                            edge.target === selectedNode.id,
+                        )
+                        .map((edge, index) => {
+                          const handlerEdges = handlerEdgesFor(edge, graph.edges)
+                          const isHandlerEdge = edgeKind(edge.kind).startsWith('handles_')
+                          const sourceNode = graph.nodes.find(
+                            (node) => node.id === edge.source,
+                          )
+                          const targetNode = graph.nodes.find(
+                            (node) => node.id === edge.target,
+                          )
+                          return (
+                            <div
+                              className="graph-related-edge"
+                              role="group"
+                              aria-label={`${relationshipLabel(edge.kind)}${edge.request_method ? ` · ${edge.request_method}` : ''}`}
+                              key={`${edge.path}:${edge.line}:${edge.kind}:${index}`}
+                            >
+                              <span>
+                                {relationshipLabel(edge.kind)}
+                                {edge.request_method && ` · ${edge.request_method}`}
+                                {` · ${edge.confidence} · ${edge.path}:${edge.line}`}
+                                {edge.pattern && (
+                                  <code className="graph-related-pattern">
+                                    {edgeKind(edge.kind) === 'calls_api'
+                                      ? '客户端路径'
+                                      : '匹配模式'}{' '}
+                                    {edge.pattern}{edge.pattern_uncertain && '（参数范围待运行时确认）'}
+                                  </code>
+                                )}
+                              </span>
+                              <RoutePrecedence edge={edge} onOpen={openWinningDeclaration} />
+                              <button onClick={() => openGraphEdge(edge)}>
+                                定位关系证据
+                              </button>
+                              {sourceNode && (
+                                <button onClick={() => openSource(sourceNode)}>
+                                  打开声明端
+                                </button>
+                              )}
+                              {!isHandlerEdge && targetNode && (
+                                <button onClick={() => openSource(targetNode)}>
+                                  打开关联端
+                                </button>
+                              )}
+                              {handlerEdges.map((handlerEdge, handlerIndex) => {
+                                const handler = graph.nodes.find(
+                                  (node) => node.id === handlerEdge.target,
+                                )
+                                if (!handler) return null
+                                return (
+                                  <button
+                                    className="graph-handler-link"
+                                    key={`${handlerEdge.pattern ?? handler.id}:${handlerIndex}`}
+                                    onClick={() => openSource(handler)}
+                                  >
+                                    {handlerEdge.pattern
+                                      ? `${relationshipLabel(handlerEdge.kind)} · ${handlerEdge.pattern} → `
+                                      : `${relationshipLabel(handlerEdge.kind)} → `}
+                                    {handler.label}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )
+                        })}
+                      {!graph.edges.some(
+                        (edge) =>
+                          edge.source === selectedNode.id ||
+                          edge.target === selectedNode.id,
+                      ) && <span>暂无关联关系</span>}
+                    </div>
+                  )}
                   {sourceBusy ? (
                     <div className="source-state">
                       <LoaderCircle size={16} className="spin" />
@@ -1037,7 +1376,7 @@ export default function App() {
                     <div className="inline-error source-error">
                       <AlertCircle size={15} />
                       {sourceError}
-                      <button onClick={() => void openSource(selectedNode)}>
+                      <button onClick={() => void openLocation(sourceTarget.label, sourceTarget.path, sourceTarget.line)}>
                         重试
                       </button>
                     </div>
@@ -1048,7 +1387,7 @@ export default function App() {
                           <span
                             key={`${source.start_line + index}-${line}`}
                             className={
-                              source.start_line + index === selectedNode.line
+                              source.start_line + index === sourceTarget.line
                                 ? 'highlight-line'
                                 : ''
                             }
@@ -1059,7 +1398,11 @@ export default function App() {
                         ))}
                       </code>
                     </pre>
-                  ) : null}
+                  ) : (
+                    <div className="source-state">
+                      该节点没有直接源码位置，请从关联关系中选择声明或调用证据。
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -1301,6 +1644,12 @@ export default function App() {
                     任务 {activeTask.id.slice(0, 12)} · 版本{' '}
                     {activeTask.version}
                   </small>
+                  {activeTask.node_id && (
+                    <div className="task-node-reference">
+                      <span>关联架构节点</span>
+                      <code>{activeTask.node_id}</code>
+                    </div>
+                  )}
                 </div>
                 {actionError && (
                   <div className="inline-error drawer-error">
@@ -1398,11 +1747,10 @@ export default function App() {
                   <section className="confirmed-block">
                     <div className="block-title">
                       <CheckCircle2 size={16} />
-                      <b>已确认的目标</b>
-                      {activeTask.status !== 'awaiting_goal' &&
-                        activeTask.status !== 'aligning_goal' && (
-                          <span className="confirmed-tag">已确认</span>
-                        )}
+                      <b>{goalConfirmed ? '已确认的目标' : '目标草案'}</b>
+                      <span className={goalConfirmed ? 'confirmed-tag' : 'draft-tag'}>
+                        {goalConfirmed ? '已确认' : '待确认'}
+                      </span>
                     </div>
                     <p>{activeTask.goal.goal}</p>
                     <div className="acceptance-list">
@@ -1413,6 +1761,24 @@ export default function App() {
                         </div>
                       ))}
                     </div>
+                    {activeTask.goal.clarifications?.some(
+                      (item) => item.answer.trim(),
+                    ) && (
+                      <div className="confirmed-clarifications">
+                        <div className="mini-label">已确认的补充说明</div>
+                        {activeTask.goal.clarifications
+                          .filter((item) => item.answer.trim())
+                          .map((item, index) => (
+                            <div
+                              className="confirmed-clarification"
+                              key={`${index}-${item.question}`}
+                            >
+                              <b>{item.question}</b>
+                              <span>{item.answer}</span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
                     {activeTask.goal.non_goals &&
                       activeTask.goal.non_goals.length > 0 && (
                         <>
@@ -1486,6 +1852,7 @@ export default function App() {
                         开始的验收条件索引。environment 可填写
                         Python、Node、浏览器、视口、数据库和 flags。profile 支持
                         python、node、fullstack、playwright。
+                        自定义验收脚本可通过 baseline_files 声明，填写仓库相对文件路径。
                       </span>
                     </label>
                     <button
@@ -1599,13 +1966,44 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {activeTask.status === 'ready' && (
+                {(activeTask.status === 'ready' ||
+                  activeTask.status === 'published') && (
                   <div className="publish-box">
                     <div>
-                      <b>验证完成，可以创建 PR</b>
-                      <span>所有已配置的检查结果都保留在任务记录中。</span>
+                      <b>
+                        {activeTask.status === 'published'
+                          ? '草稿 PR 已创建'
+                          : '确认草稿 PR 发布内容'}
+                      </b>
+                      <dl className="publish-details">
+                        <div>
+                          <dt>仓库</dt>
+                          <dd>{activeTaskRepo?.url ?? '正在读取仓库信息'}</dd>
+                        </div>
+                        <div>
+                          <dt>目标分支</dt>
+                          <dd>{activeTaskRepo?.branch ?? '—'}</dd>
+                        </div>
+                        <div>
+                          <dt>候选提交</dt>
+                          <dd>{activeTask.candidate ?? '—'}</dd>
+                        </div>
+                      </dl>
+                      {activeTask.publish_reconfirmation?.reason ===
+                        'base_advanced' && (
+                        <p className="publish-reconfirmation" role="status">
+                          目标分支在上次确认后前移，当前候选已基于新基线复验通过（第{' '}
+                          {activeTask.publish_reconfirmation.validated_round}
+                          轮）。{activeTask.status === 'ready'
+                            ? '请检查差异后再次确认创建草稿 PR。'
+                            : '已确认并创建草稿 PR。'}
+                        </p>
+                      )}
+                      {activeTask.status === 'ready' && (
+                        <span>所有已配置的检查结果都保留在任务记录中。</span>
+                      )}
                     </div>
-                    <button
+                    {activeTask.status === 'ready' && <button
                       className="button primary"
                       onClick={() => void publishTask()}
                       disabled={taskBusy}
@@ -1615,10 +2013,10 @@ export default function App() {
                       ) : (
                         <>
                           <GitPullRequest size={15} />
-                          创建拉取请求
+                          创建草稿 PR
                         </>
                       )}
-                    </button>
+                    </button>}
                   </div>
                 )}
                 {activeTask.status === 'published' && activeTask.pr_url && (
@@ -1686,6 +2084,12 @@ function VerificationPlan({ checks }: { checks: Plan['checks'] }) {
           {check.timeout_seconds && (
             <div className="planned-timeout">
               最长运行 {check.timeout_seconds} 秒
+            </div>
+          )}
+          {!!check.baseline_files?.length && (
+            <div className="planned-command">
+              <span>基线验收文件</span>
+              <code>{check.baseline_files.join('\n')}</code>
             </div>
           )}
           {check.environment && (
@@ -1777,7 +2181,12 @@ function FindingRow({ finding }: { finding: Finding }) {
   )
 }
 
+const checkStatusLabels: Record<string, string> = {
+  passed: '通过', failed: '失败', blocked: '阻塞', not_run: '未运行',
+}
+
 function CheckRow({ check }: { check: CheckType }) {
+  const stages = check.verification
   return (
     <details className="check-row">
       <summary>
@@ -1787,13 +2196,7 @@ function CheckRow({ check }: { check: CheckType }) {
           {check.profile} · {check.strategy}
         </span>
         <span className={`check-status check-status-${check.status}`}>
-          {check.status === 'passed'
-            ? '通过'
-            : check.status === 'failed'
-              ? '失败'
-              : check.status === 'blocked'
-                ? '阻塞'
-                : '未运行'}
+          {checkStatusLabels[check.status] ?? check.status}
         </span>
       </summary>
       <div className="check-detail">
@@ -1808,7 +2211,34 @@ function CheckRow({ check }: { check: CheckType }) {
         {check.environment && (
           <EnvironmentSummary environment={check.environment} />
         )}
-        {check.log && <pre>{check.log}</pre>}
+        {stages ? (
+          <>
+            <span>总退出码 {check.exit_code ?? '未知'}</span>
+            {([['候选检查', stages.candidate], ['基线复核', stages.baseline]] as const).map(
+              ([label, stage]) => (
+                <div className="check-stage" key={label}>
+                  <b>{label}</b>
+                  {stage ? (
+                    <>
+                      <span>{checkStatusLabels[stage.status] ?? stage.status} · 退出码 {stage.exit_code ?? '未知'}</span>
+                      {label === '基线复核' && !!stages.restored_files.length && (
+                        <span>恢复文件：{stages.restored_files.join('、')}</span>
+                      )}
+                      {stage.log && <pre>{stage.log}</pre>}
+                    </>
+                  ) : (
+                    <span>{stages.candidate.status === 'passed' ? '无需复核' : '未运行'}</span>
+                  )}
+                </div>
+              ),
+            )}
+          </>
+        ) : (
+          <>
+            {check.exit_code != null && <span>历史记录退出码 {check.exit_code}</span>}
+            {check.log && <pre>{check.log}</pre>}
+          </>
+        )}
         {check.artifacts?.map((artifact) => (
           <a
             className="artifact-link"

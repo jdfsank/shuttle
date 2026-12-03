@@ -55,7 +55,24 @@ class Check(BaseModel):
     setup_command: Text | None = None
     timeout_seconds: int = Field(default=600, ge=15, le=1200)
     environment: Environment | None = None
+    baseline_files: list[Short] = Field(default_factory=list, max_length=80)
     acceptance: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=30)
+
+    @field_validator("baseline_files")
+    @classmethod
+    def repository_relative_baseline_files(cls, paths):
+        for raw in paths:
+            path = PurePosixPath(raw)
+            if (
+                not path.parts
+                or raw == "."
+                or path.is_absolute()
+                or ".." in path.parts
+                or any(part.lower() == ".git" for part in path.parts)
+                or any(char in raw for char in "*?[]\\\x00")
+            ):
+                raise ValueError("基线验收文件必须使用仓库相对路径")
+        return list(dict.fromkeys(str(PurePosixPath(path)) for path in paths))
 
 
 class Plan(BaseModel):
